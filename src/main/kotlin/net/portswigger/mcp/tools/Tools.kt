@@ -5,6 +5,7 @@ import burp.api.montoya.burpsuite.TaskExecutionEngine.TaskExecutionEngineState.P
 import burp.api.montoya.burpsuite.TaskExecutionEngine.TaskExecutionEngineState.RUNNING
 import burp.api.montoya.collaborator.InteractionFilter
 import burp.api.montoya.core.BurpSuiteEdition
+import burp.api.montoya.core.ByteArray as MontoyaByteArray
 import burp.api.montoya.http.HttpMode
 import burp.api.montoya.http.HttpService
 import burp.api.montoya.http.message.HttpHeader
@@ -29,6 +30,7 @@ import net.portswigger.mcp.security.HttpRequestSecurity
 import java.awt.KeyboardFocusManager
 import java.net.URI
 import java.time.Instant
+import java.util.Base64
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.regex.Pattern
@@ -616,6 +618,31 @@ fun Server.registerTools(api: MontoyaApi, config: McpConfig) {
         response?.toString() ?: "<no response>"
     }
 
+    mcpTool<SendHttp1RequestBytes>("Issues an HTTP/1.1 request given as base64 of its exact bytes and returns the response. No byte is changed: line endings and the body go out as given.") {
+        val requestBytes = try {
+            Base64.getDecoder().decode(contentBase64)
+        } catch (_: IllegalArgumentException) {
+            return@mcpTool "contentBase64 is not valid base64"
+        }
+
+        val allowed = runBlocking {
+            HttpRequestSecurity.checkHttpRequestPermission(
+                targetHostname, targetPort, config, String(requestBytes, Charsets.ISO_8859_1), api
+            )
+        }
+        if (!allowed) {
+            api.logging().logToOutput("MCP HTTP request denied: $targetHostname:$targetPort")
+            return@mcpTool "Send HTTP request denied by Burp Suite"
+        }
+
+        api.logging().logToOutput("MCP HTTP/1.1 request (exact bytes): $targetHostname:$targetPort")
+
+        val request = HttpRequest.httpRequest(toMontoyaService(), MontoyaByteArray.byteArray(*requestBytes))
+        val response = api.http().sendRequest(request)
+
+        response?.toString() ?: "<no response>"
+    }
+
     mcpTool<SendHttp2Request>("Issues an HTTP/2 request and returns the response. Do NOT pass headers to the body parameter.") {
         val http2RequestDisplay = buildString {
             pseudoHeaders.forEach { (key, value) ->
@@ -1064,6 +1091,14 @@ interface HttpServiceParams {
 @Serializable
 data class SendHttp1Request(
     val content: String,
+    override val targetHostname: String,
+    override val targetPort: Int,
+    override val usesHttps: Boolean
+) : HttpServiceParams
+
+@Serializable
+data class SendHttp1RequestBytes(
+    val contentBase64: String,
     override val targetHostname: String,
     override val targetPort: Int,
     override val usesHttps: Boolean

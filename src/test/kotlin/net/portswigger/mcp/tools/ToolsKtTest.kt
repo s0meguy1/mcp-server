@@ -261,6 +261,78 @@ class ToolsKtTest {
         }
 
         @Test
+        fun `http1 bytes request should be sent as given`() {
+            val httpService = mockk<Http>()
+            val httpResponse = mockk<burp.api.montoya.http.message.HttpRequestResponse>()
+            val sentBytes = mutableListOf<Byte>()
+            val montoyaBytes = mockk<ByteArray>()
+            val request = mockk<HttpRequest>()
+
+            // A body with a bare LF, a bare CR, a CRLF pair, a NUL and a byte above 0x7f:
+            // send_http1_request would rewrite the first two.
+            val body = byteArrayOf(0x50, 0x4b, 0x0a, 0x0d, 0x00, 0xff.toByte(), 0x0d, 0x0a, 0x0a)
+            val head = "POST /upload HTTP/1.1\r\nHost: example.com\r\nContent-Length: ${body.size}\r\n\r\n"
+                .toByteArray(Charsets.ISO_8859_1)
+            val raw = head + body
+
+            mockkStatic(ByteArray::class)
+            try {
+                every {
+                    ByteArray.byteArray(*varargAllByte {
+                        if (position == 0) sentBytes.clear()
+                        sentBytes.add(it)
+                        true
+                    })
+                } returns montoyaBytes
+                every { HttpRequest.httpRequest(any(), montoyaBytes) } returns request
+                every { api.http() } returns httpService
+                every { httpResponse.toString() } returns "HTTP/1.1 200 OK\r\n\r\n"
+                every { httpService.sendRequest(request) } returns httpResponse
+
+                runBlocking {
+                    val result = client.callTool(
+                        "send_http1_request_bytes", mapOf(
+                            "contentBase64" to java.util.Base64.getEncoder().encodeToString(raw),
+                            "targetHostname" to "example.com",
+                            "targetPort" to 80,
+                            "usesHttps" to false
+                        )
+                    )
+
+                    delay(100)
+                    result.expectTextContent("HTTP/1.1 200 OK\r\n\r\n")
+                }
+
+                verify(exactly = 1) { httpService.sendRequest(request) }
+                assertArrayEquals(raw, sentBytes.toByteArray(), "Every byte should be passed on unchanged")
+            } finally {
+                unmockkStatic(ByteArray::class)
+            }
+        }
+
+        @Test
+        fun `http1 bytes request should refuse invalid base64`() {
+            val httpService = mockk<Http>()
+            every { api.http() } returns httpService
+
+            runBlocking {
+                val result = client.callTool(
+                    "send_http1_request_bytes", mapOf(
+                        "contentBase64" to "not base64!",
+                        "targetHostname" to "example.com",
+                        "targetPort" to 80,
+                        "usesHttps" to false
+                    )
+                )
+
+                delay(100)
+                result.expectTextContent("contentBase64 is not valid base64")
+            }
+
+            verify(exactly = 0) { httpService.sendRequest(any<HttpRequest>()) }
+        }
+
+        @Test
         fun `http2 request should be formatted properly`() {
             val httpService = mockk<Http>()
             val httpResponse = mockk<burp.api.montoya.http.message.HttpRequestResponse>()
